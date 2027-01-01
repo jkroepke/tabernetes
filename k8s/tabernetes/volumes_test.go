@@ -146,3 +146,62 @@ func TestVolumeDoesNotOpen(t *testing.T) {
 		t.Errorf("events %q, want %q", got, want)
 	}
 }
+
+// A pod that waits for a ConfigMap or Secret goes on when that comes, not at the next try.
+func TestMissingConfigComes(t *testing.T) {
+	ref := corev1.LocalObjectReference{Name: "s"}
+	env := []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: ref}}}
+	for name, spec := range map[string]corev1.PodSpec{
+		"a variable":               {Containers: []corev1.Container{{Name: "web", Image: "web:1", EnvFrom: env}}},
+		"a variable of one of two": {Containers: []corev1.Container{{Name: "side", Image: "side"}, {Name: "web", Image: "web:1", EnvFrom: env}}},
+		"a volume": {
+			Containers: []corev1.Container{{Name: "web", Image: "web:1"}},
+			Volumes:    []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "s"}}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec.EnableServiceLinks = ptr.To(false)
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}, Spec: spec}
+			n, _ := fakeNode(t, pod)
+			n.sync(pod)
+			tp := n.pods["1"]
+			defer tp.stop("", "")
+			c := tp.container("web")
+			running := func() bool {
+				tp.mu.Lock()
+				defer tp.mu.Unlock()
+				return c.status.State.Running != nil
+			}
+			for i := 0; !slices.ContainsFunc(drainEvents(n), func(e tabEvent) bool { return e.reason == "Failed" || e.reason == "FailedMount" }); i++ {
+				if i == 100 {
+					t.Fatal("no event for the missing Secret")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			refreshReaders(true, "default", "other")
+			refreshReaders(false, "default", "s")
+			time.Sleep(50 * time.Millisecond)
+			if running() {
+				t.Fatal("runs without its Secret")
+			}
+			if _, err := n.cs.CoreV1().Secrets("default").Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "default"}}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			refreshReaders(true, "default", "s")
+			for !running() {
+				if time.Since(start) > configRetry/2 {
+					t.Fatal("still waits for its Secret")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+func drainEvents(n *tabNode) (l []tabEvent) {
+	for len(n.events) > 0 {
+		l = append(l, <-n.events)
+	}
+	return l
+}

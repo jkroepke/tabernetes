@@ -60,7 +60,13 @@ type store struct {
 	// caches of kube-apiserver), by prefix without the slash at its end.
 	caches map[string][]*watcher
 	// firsts are the channels to close at the next write below a prefix (FirstPut).
-	firsts map[string]chan struct{}
+	firsts map[string]firstPut
+}
+
+// firstPut is what FirstPut waits for: a value that has with in it.
+type firstPut struct {
+	done chan struct{}
+	with []byte
 }
 
 func newStore() *store {
@@ -80,7 +86,7 @@ func emptyStore() *store {
 		earlier:   make(chan struct{}, 1),
 		nextLease: 0x1000,
 		caches:    map[string][]*watcher{},
-		firsts:    map[string]chan struct{}{},
+		firsts:    map[string]firstPut{},
 	}
 }
 
@@ -213,8 +219,8 @@ func (s *store) put(rev int64, key, value []byte, leaseID int64) (prev *mvccpb.K
 	s.keys[k] = append(s.keys[k], record{rev: rev, kv: kv})
 	s.log = append(s.log, event{rev: rev, typ: mvccpb.PUT, kv: kv, prevKV: prev})
 	for prefix, first := range s.firsts {
-		if strings.HasPrefix(k, prefix) {
-			close(first)
+		if strings.HasPrefix(k, prefix) && bytes.Contains(kv.Value, first.with) {
+			close(first.done)
 			delete(s.firsts, prefix)
 		}
 	}

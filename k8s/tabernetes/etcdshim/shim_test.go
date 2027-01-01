@@ -348,11 +348,11 @@ func TestSaveLoopCombines(t *testing.T) {
 	}
 }
 
-// TestFirstPut: only a write below the prefix counts, not a restored key.
+// TestFirstPut: only a write below the prefix counts, not a restored key or another value.
 func TestFirstPut(t *testing.T) {
 	old := newStore()
 	old.rev++
-	old.put(old.rev, []byte("/claims/old"), []byte("1"), 0)
+	old.put(old.rev, []byte("/claims/old"), []byte("big"), 0)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +361,7 @@ func TestFirstPut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := srv.FirstPut("/claims/")
+	first := srv.FirstPut("/claims/", "big")
 	done := func() bool {
 		select {
 		case <-first:
@@ -371,20 +371,21 @@ func TestFirstPut(t *testing.T) {
 		}
 	}
 	c := srv.Client()
-	put := func(key string) {
-		if _, err := c.Put(context.Background(), key, "1"); err != nil {
+	put := func(key, value string) {
+		if _, err := c.Put(context.Background(), key, value); err != nil {
 			t.Fatal(err)
 		}
 	}
-	put("/claim")
+	put("/claim", "big")
+	put("/claims/new", "small")
 	if done() {
-		t.Fatal("closed without a write below the prefix")
+		t.Fatal("closed without such a write below the prefix")
 	}
-	put("/claims/new")
+	put("/claims/new", "a big one")
 	if !done() {
 		t.Fatal("still open after a write below the prefix")
 	}
-	put("/claims/new") // does not close it again
+	put("/claims/new", "a big one") // does not close it again
 }
 
 // TestClient checks the in-process client: writes, reads, a watch, a lease

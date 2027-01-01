@@ -82,6 +82,8 @@ decided something.
   - The provisioner deletes a directory when it cannot create the PV for 40 seconds, without a look whether another copy made the PV. So a copy
     without a connection ends after 18 seconds, and the next one starts after 30. The Lease of a pod that is deleted is free at once: its token
     ends with it, at most 10 seconds later. So nobody waits after a reload.
+    A watch of the Lease would save up to these 10 seconds for a claim made just when the node of the leader leaves. Not built:
+    each waiting copy would keep a watch open, and it needs one more permission.
   - The images of v3.3.0 set the label, but have no `tabernetes leader`: the pod ends again and again on a paired node of that release.
   - The token of the provisioner may create pods on every node, and it is on each Docker node, not on one as upstream.
   - The PV has only the name of its node. After a reload, the names start again at node-1, also for `join --here`.

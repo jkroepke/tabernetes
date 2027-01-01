@@ -132,6 +132,19 @@ request. Paths start at the root of the repository, or are names of files in `k8
   them into the volume and swaps the link `..data` (`update_volume`), like
   the AtomicWriter: a program that watches the directory sees the same events
   as on a node. Tokens are renewed after 80 % of their time.
+- **What a pod waits for wakes it** (2026-12-31): a missing ConfigMap or Secret was read again
+  every 2 s. The informers of `volumes.go` start at the first miss, too, and wake the pods that name the
+  object; the 2 s stay for a lost event. From `kubectl create secret` to a running pod:
+  0.6-2.1 s -> 0.1 s (headless Chromium, 3 rounds).
+- **Probes have the times of the kubelet** (`probes.go`, 2026-12-31): `initialDelaySeconds` counts from the
+  start of the container, not from the end of the startup probe, and `periodSeconds` from the start of the
+  probe before. A pod with a startup probe of 5 s and a readiness delay of 8 s was ready after 13 s, now after 8.
+  A startup probe that runs into its timeout has less time in all than before, the same as on a node.
+- **Dropped on 2026-12-31**, Node.js: `kubectl apply -f -` without a temporary file (1 MiB: at most
+  25 ms, 10 KiB: 1.5 ms); `kubectl logs --tail` that copies only the tail (0.5 ms with 5000 lines); the
+  namespace index for the variables of the Services (72 -> 6 us with 1000 Services); several events in one
+  millisecond (100 at once take 128 ms, a tab has 8 pods, and no pod waits for them). Not measured: reading
+  only the changed volume again (about 1 ms per ConfigMap or Secret, once per change).
 - **The fields of a pod that a container feels** (`security.go`,
   2026-12-25): the tab left many out without a word: a pod with
   `runAsNonRoot` ran as root, and a client in the cluster found no
@@ -584,6 +597,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   who only reads the page. Half of that is V8 compiling on other threads. A command 1.2 s after the prompt gained nothing.
   V8 has compilation hints for Wasm (which functions to compile early, on
   other threads), but Chrome 159 has them behind a flag.
+- **The provisioner and the service controller start late** (`runControllers`), 8 s after the other
+  controllers, or at the first write of a claim or of a Service of the type LoadBalancer (`FirstPut` of the etcd shim,
+  2026-12-31). A LoadBalancer made at the prompt got its address after 8.5 s, now after 1.7 s (headless
+  Chromium, 3 rounds).
 - **Time to the prompt** (2026-11-14): the shared worker is busy all the
   time from the first chunk of the binary to the prompt; nothing waits on
   the network or a timer except the one-second `wait.Poll` of two hooks.
