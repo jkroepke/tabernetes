@@ -1,3 +1,23 @@
+## v3.4.0 (2027-01-01)
+
+### Features
+
+* the first volume of a page needs no wait (#311)
+* a node in the tab starts with less CPU time (#310)
+* let nodes of join --here ask the next image mirror (#307)
+
+### Bug Fixes
+
+* a program on several CPUs starts others about 15 % faster (#319)
+* less waiting for pods with 1 GiB, kubectl cp and the node image (#316)
+* a return visit and the first one after an update start sooner (#315)
+* kubectl delete, wait and logs -f, namespaces and Jobs without fixed waits (#314)
+* no fixed waits in the proxy, a reset and the tab node (#313)
+* probes and load balancers without fixed waits (#312)
+* one local-path-provisioner works for all Docker nodes (#306)
+* pods with volumes start without fixed waits, a reload costs less CPU (#309)
+* **deps:** update all dependencies (#303)
+
 ## v3.3.0 (2026-12-31)
 
 ### Features
