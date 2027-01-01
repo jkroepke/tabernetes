@@ -615,3 +615,34 @@ with the fix for parts of an image that share the link). Wall time / CPU time of
 | httpd after it | 4.3 / 2.5 s | 3.8 / 2.0 s | 3.1 / 2.4 s |
 | memory of the browser | 2368 MiB | 1823 MiB | 1868 MiB |
 | free in the node, with both pods | 2777 MiB | 3306 MiB | |
+
+### An idle node (2027-01-01)
+
+M4, headless Chrome 159, v3.4.0 with four kernels for its node, each with 4 CPUs, CoreDNS and flannel, all four nodes at the same time.
+"Late sleeps": `nanosleep()` of the node's own daemons may end 50 ms late while the node is quiet. CPU time is that of all
+processes of the browser, in 24 windows of 20 s. The pods are `nginx:alpine`, 60 on each node, in turns:
+
+| | before | tasks gather on CPU 0 (kept) | and late sleeps | the same on CPU 1 |
+| --- | --- | --- | --- | --- |
+| CPU time per second, mean | 92.7 ms | 81.1 ms | 82.6 ms | 79.2 ms |
+| median | 89.6 ms | 82.3 ms | 78.2 ms | 76.0 ms |
+| difference in the same window, 95 % | | -11.6 +- 3.3 | -10.2 +- 8.2 | -13.5 +- 6.6 |
+| windows with less | | 22 of 24 | 15 of 24 | 18 of 24 |
+| wake-ups of an idle processor of the Mac, per second (`top`) | 84 | 38 | 31 | 27 |
+| context switches per second | 399 | 135 | 117 | 114 |
+| "power" of `top` | 13.0 | 9.2 | 8.6 | 8.1 |
+| a pod is Ready, median / mean | 490 / 575 ms | 487 / 520 ms | 487 / 513 ms | 500 / 524 ms |
+| CPU time of its start, median | 351 ms | 319 ms | 314 ms | 329 ms |
+
+An earlier build had late timeouts of `epoll` and `poll()` too: 80.8 ms of CPU per second against 91.6, 24 wake-ups, but a pod was Ready
+after 678 instead of 551 ms, slower in 8 of 8 rounds.
+
+Where the time of the worker of CPU 0 goes (V8 profile of 30 s, tasks on CPU 0 and late sleeps), 52.5 ms per second: compiled code of
+the programs 28.2, interpreter 7.7, kernel 4.6, asleep for less than 2 ms or falling asleep 5.9, the rest is JavaScript and calls of the browser.
+The control plane takes 10 ms per second in its own worker.
+
+Cloud machine, headless Chromium: the workers of the CPUs woke up 370 to 450 times per second, now 120 to 140 times. One sleep and
+wake-up of 5 ms takes 50 us of CPU in the event loop (CPU 0) and 23 us in `Atomics.wait` (the others).
+
+The tick that stops sooner, with the kernel for one CPU (Node.js): a program that sleeps for 20 ms in a loop makes the machine go through the
+event loop 1266 -> 56 times per second, one that sleeps for 100 ms 107 -> 23 times.
