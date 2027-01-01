@@ -283,6 +283,12 @@ func apiserverArgs() []string {
 	}
 }
 
+func init() {
+	// The Job controller collects what happens to the pods of a Job for a second, twice
+	// at its end: first the Job counts the pod, then it is Complete.
+	job.SyncJobBatchPeriod = 100 * time.Millisecond
+}
+
 // startControllers starts kube-controller-manager and kube-scheduler after
 // a delay. The status lines come at once: later ones would end up below the
 // prompt.
@@ -293,9 +299,6 @@ func startControllers(after time.Duration) {
 }
 
 func runControllers() {
-	// The Job controller collects what happens to the pods of a Job for a second, twice
-	// at its end: first the Job counts the pod, then it is Complete.
-	job.SyncJobBatchPeriod = 100 * time.Millisecond
 	// The scheduler first: it is ready ~0.3 s after its start when it has the
 	// thread to itself, but took ~2.5 s while the controller-manager started
 	// beside it, and a pod created at the prompt waited for it. The
