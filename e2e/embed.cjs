@@ -24,17 +24,16 @@ async function main() {
     assert.match(s, /\[ {2}OK {2}\] Started kube-apiserver \(\d+\.\ds\)/);
     assert.doesNotMatch(s, /\[ \.{4} \]/);
   });
-  // A CSS animation that runs draws every frame of the screen, also for a cursor that changes twice per second.
-  if (!process.env.FIREFOX && !process.env.WEBDRIVER) await check("a blinking cursor does not draw the page all the time", async () => {
-    const cdp = await t.context.newCDPSession(page), colors = new Set();
+  // Each change of a cursor that blinks draws the window, and its CSS animation does so for every frame of the screen.
+  if (!process.env.FIREFOX && !process.env.WEBDRIVER) await check("an idle page draws nothing while its terminal has the focus", async () => {
+    const cdp = await t.context.newCDPSession(page);
     await cdp.send("Performance.enable");
     const styles = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "RecalcStyleCount").value;
     await page.evaluate(() => globalThis.tabernetesTerminal.term.focus());
+    await wait(500);
     const before = await styles();
-    for (let i = 0; i < 20; i++, await wait(100)) colors.add(await page.evaluate(() => getComputedStyle(document.querySelector(".xterm-cursor")).backgroundColor));
-    const drawn = await styles() - before;
-    assert.ok(drawn < 60, `${drawn} times in 2 seconds`);
-    assert.equal(colors.size, 2, [...colors].join());
+    await wait(2000);
+    assert.equal(await styles() - before, 0);
   });
   await check("onProgress of the download", async () => {
     const [first, { loaded, total, cached }] = await page.evaluate(() => [globalThis.firstProgress, globalThis.lastProgress]);
