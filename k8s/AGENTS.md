@@ -940,7 +940,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   `kubectl explain` still reads the JSON.
 - **JSON strings eight bytes at a time: dropped** (Joe, 2027-01-01: not worth a patch of our own). A `kubectl apply` of
   large CRDs spends 15 % of its CPU time on the text of JSON strings. The decoder of Kubernetes (`sigs.k8s.io/json`)
-  calls a function of its scanner for each byte and reads a string three times, and the encoding/json of Go goes byte
+  calls a function of its scanner for each byte and reads a string three times, and the `encoding/json` of Go goes byte
   by byte as well. With the arithmetic of 64-bit words in both (11 places in 4 files), the CRDs of the Gateway API
   (470 KB) took on the M4 in Chrome: first apply 580 -> 544 ms, the same once more 216 -> 176, `get -o yaml`
   307 -> 278, `get -o json` 40 -> 27, `delete` 694 -> 625 (8 rounds, two builds per side). Small commands and the
