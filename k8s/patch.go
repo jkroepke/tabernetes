@@ -663,6 +663,78 @@ var OnForward = func(namespace, pod string, ports []portforward.ForwardedPort) f
 		"\tstop := context.AfterFunc(ctx, func() { l.Close() })\n\tdefer stop()\n\tif err := server.ServeOnListener(l); ctx.Err() == nil {\n\t\treturn err\n\t}\n\treturn nil\n",
 	)
 
+	// The JSON decoder reads strings eight bytes at a time (plain.go and string.go
+	// in _overlay/), and patchGo does the same to the one of Go.
+	const kjson = "vendor/sigs.k8s.io/json/internal/golang/encoding/json/"
+	edit(kjson+"scanner.go", `	for _, c := range data {
+		scan.bytes++
+		if scan.step(scan, c) == scanError {
+			return scan.err
+		}
+	}
+`, `	for i := 0; i < len(data); i++ {
+		c := data[i]
+		scan.bytes++
+		op := scan.step(scan, c)
+		if op == scanError {
+			return scan.err
+		}
+		if op == scanBeginLiteral && c == '"' {
+			end := stringEnd(data, i+1)
+			scan.bytes += int64(end - i - 1)
+			i = end - 1
+		}
+	}
+`)
+	edit(kjson+"decode.go", `		op := s.step(s, data[i])
+		i++
+		if len(s.parseState) < depth {
+			d.off = i
+			d.opcode = op
+			return
+		}
+`, `		c := data[i]
+		op := s.step(s, c)
+		i++
+		if len(s.parseState) < depth {
+			d.off = i
+			d.opcode = op
+			return
+		}
+		if op == scanBeginLiteral && c == '"' {
+			i = stringEnd(data, i)
+		}
+`, `		for ; i < len(data); i++ {
+			switch data[i] {
+			case '\\':
+				i++ // escaped char
+			case '"':
+				i++ // tokenize the closing quote too
+				break Switch
+			}
+		}
+	case '0',`, `		i = stringEnd(data, i)
+		if i < len(data) {
+			i++ // tokenize the closing quote too
+		}
+	case '0',`, `	r := 0
+	for r < len(s) {
+`, `	r := plain(s, false)
+	for r < len(s) {
+`, `			b[w] = c
+			r++
+			w++
+
+`, `			b[w] = c
+			r++
+			w++
+			if n := min(plain(s[r:], false), len(b)-w); n > 0 {
+				w += copy(b[w:], s[r:r+n])
+				r += n
+			}
+
+`)
+
 	// The tabernetes main package.
 	if err := os.RemoveAll("cmd/tabernetes"); err != nil {
 		fail("%v", err)
@@ -705,6 +777,36 @@ func patchGo() {
 `, `	portWrapped := false
 			nextPortCounter.CompareAndSwap(0, 1<<15-1)
 `)
+	// JSON strings, eight bytes at a time, as in the decoder of Kubernetes.
+	const wire = "encoding/json/internal/jsonwire/"
+	plain := read("vendor/sigs.k8s.io/json/internal/golang/encoding/json/plain.go")
+	file(wire+"plain.go", strings.Replace(plain, "package json\n", "package jsonwire\n", 1))
+	edit(file(wire+"decode.go", read(filepath.Join(goroot, wire+"decode.go"))), `		n++
+		for len(b) > n && b[n]`, `		n++
+		n += plain(b[n:], true)
+		for len(b) > n && b[n]`, `		for uint(len(b)) > uint(n) && noEscape(b[n]) {
+`, `		n += plain(b[n:], false)
+		for uint(len(b)) > uint(n) && noEscape(b[n]) {
+`, `		for uint(len(src)) > uint(n) && noEscape(src[n]) {
+`, `		n += plain(src[n:], false)
+		for uint(len(src)) > uint(n) && noEscape(src[n]) {
+`)
+	edit(file(wire+"encode.go", read(filepath.Join(goroot, wire+"encode.go"))), `	dst = append(dst, '"')
+	for uint(len(src)) > uint(n) {
+`, `	dst = append(dst, '"')
+	n = plain(src, true)
+	for uint(len(src)) > uint(n) {
+`, `				dst = append(dst, src[i:n-1]...)
+				dst = appendEscapedASCII(dst, c)
+				i = n
+`, `				dst = append(dst, src[i:n-1]...)
+				dst = appendEscapedASCII(dst, c)
+				i = n
+				n += plain(src[n:], true)
+`, `		for i < n {
+			if c := src[i]`, `		for i < n {
+			i += plain(src[i:n], true)
+			if c := src[i]`)
 	for _, name := range []string{"cold_js.go", "cold_js_wasm.s"} {
 		b, err := files.ReadFile("_runtime/" + name)
 		must(err)

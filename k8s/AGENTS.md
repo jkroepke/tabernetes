@@ -872,3 +872,13 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Compared for all group versions: the index and the merge keys from memory
   and from the JSON are the same. The first apply of a tab took 445 instead of 1436 ms.
   `kubectl explain` still reads the JSON.
+- **JSON strings are read eight bytes at a time** (2027-01-01, `plain.go` and `string.go` of `sigs.k8s.io/json` in
+  `k8s/_overlay`, edits in patch.go): a `kubectl apply` of large CRDs spent 15 % of its CPU time on the text of JSON
+  strings. The decoder of Kubernetes called a function of its scanner for each byte and read a string three times, and
+  the encoding/json of Go went byte by byte as well. Now `plain` skips what stands for itself with the arithmetic of
+  64-bit words, in both. The scanner still gets everything outside of strings and every wrong byte, so the errors and
+  their offsets are the same. Alone, the check of a CRD is 5 times as fast, its decoding 2 to 5 times, that of a pod
+  1.4 to 1.8 times. In the page, see [BENCH.md](BENCH.md): large manifests gain, small commands do not show it.
+  Dropped: the same for the string functions of Go. On Wasm, 1.28 compares strings one byte at a time and looks for a
+  byte four at a time. With SIMD in its assembler they were 2 to 9 times as fast, but they have only 1 % of the CPU
+  time of `kubectl` work and 0.2 % of the start.

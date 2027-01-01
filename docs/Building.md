@@ -70,6 +70,8 @@ same on macOS and Linux:
   HTTP/2 inside one process only cost CPU. The first request of each client
   still goes over TLS, so a wrong CA in a kubeconfig fails as usual. `exec` and
   `port-forward` get a connection without TLS.
+- The JSON decoders of Kubernetes and Go read the text of a string eight bytes
+  at a time instead of one by one. Large manifests, such as CRDs, apply faster.
 
 Every content patch fails when its target is gone. A Kubernetes update shows
 exactly what needs attention.
