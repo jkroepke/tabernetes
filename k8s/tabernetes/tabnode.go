@@ -703,14 +703,16 @@ func (b *logBuffer) Write(p []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	default:
 	}
+	seen := len(b.part) // without a newline
 	b.part = append(b.part, p...)
 	for {
-		i := bytes.IndexByte(b.part, '\n')
+		i := bytes.IndexByte(b.part[seen:], '\n')
 		if i < 0 {
 			break
 		}
-		b.lines = append(b.lines, logLine{t: time.Now(), text: string(b.part[:i])})
-		b.part = b.part[i+1:]
+		b.lines = append(b.lines, logLine{t: time.Now(), text: string(b.part[:seen+i])})
+		b.part = b.part[seen+i+1:]
+		seen = 0
 	}
 	b.trim()
 	close(b.wake)

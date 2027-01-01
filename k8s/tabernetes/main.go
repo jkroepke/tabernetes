@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	etcdkube "go.etcd.io/etcd/client/v3/kubernetes"
 
+	corev1 "k8s.io/api/core/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
@@ -144,7 +145,8 @@ func boot() (*cluster, error) {
 	shim, err := etcdshim.Start(l, opts)
 	must(err)
 	flushState = shim.Flush
-	claimed := shim.FirstPut("/registry/persistentvolumeclaims/")
+	claimed := shim.FirstPut("/registry/persistentvolumeclaims/", "")
+	balanced := shim.FirstPut("/registry/services/specs/", string(corev1.ServiceTypeLoadBalancer))
 	go func() { must(shim.Serve(l)) }()
 	// kube-apiserver calls the shim directly instead of over gRPC (one
 	// connection per resource, ~0.5 s of the boot).
@@ -198,7 +200,7 @@ func boot() (*cluster, error) {
 		close(booted)
 		return c, nil
 	}
-	startControllers(250*time.Millisecond, claimed)
+	startControllers(250*time.Millisecond, claimed, balanced)
 	close(booted)
 	status("ready")
 	current = c
@@ -285,14 +287,15 @@ func apiserverArgs() []string {
 
 // startControllers starts kube-controller-manager and kube-scheduler after
 // a delay. The status lines come at once: later ones would end up below the
-// prompt. claimed is closed at the first write of a PersistentVolumeClaim.
-func startControllers(after time.Duration, claimed <-chan struct{}) {
+// prompt. claimed is closed at the first write of a PersistentVolumeClaim,
+// balanced at the one of a Service of the type LoadBalancer.
+func startControllers(after time.Duration, claimed, balanced <-chan struct{}) {
 	status("starting kube-controller-manager")
 	status("starting kube-scheduler")
-	time.AfterFunc(after, func() { runControllers(claimed) })
+	time.AfterFunc(after, func() { runControllers(claimed, balanced) })
 }
 
-func runControllers(claimed <-chan struct{}) {
+func runControllers(claimed, balanced <-chan struct{}) {
 	// The scheduler first: it is ready ~0.3 s after its start when it has the
 	// thread to itself, but took ~2.5 s while the controller-manager started
 	// beside it, and a pod created at the prompt waited for it. The
@@ -301,24 +304,19 @@ func runControllers(claimed <-chan struct{}) {
 	if err := waitServing("https://127.0.0.1:10259/readyz", scheduler); err != nil {
 		fmt.Fprintln(os.Stderr, "tabernetes: kube-scheduler is not ready:", err)
 	}
-	// the provisioner of the StorageClass standard (provision.go), after the
-	// controllers have started and the first pods of a visitor, or as soon as
-	// there is a claim that may need it
-	go func() {
+	// late runs what comes after the controllers have started and the first
+	// pods of a visitor, or as soon as there is something for it to do.
+	late := func(name string, work <-chan struct{}, run func(context.Context) error) {
 		select {
-		case <-claimed:
+		case <-work:
 		case <-time.After(8 * time.Second):
 		}
-		if err := runProvisioner(context.Background()); err != nil {
-			fmt.Fprintln(os.Stderr, "tabernetes: provisioner:", err)
+		if err := run(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "tabernetes: %s: %v\n", name, err)
 		}
-	}()
-	// the 8 s go for the addresses of the load balancers, too (loadbalancer.go)
-	time.AfterFunc(8*time.Second, func() {
-		if err := runServiceController(context.Background()); err != nil {
-			fmt.Fprintln(os.Stderr, "tabernetes: service controller:", err)
-		}
-	})
+	}
+	go late("provisioner", claimed, runProvisioner)               // of the StorageClass standard (provision.go)
+	go late("service controller", balanced, runServiceController) // the addresses of the load balancers (loadbalancer.go)
 	run("kube-controller-manager", cmapp.NewControllerManagerCommand(), []string{
 		"--kubeconfig=" + p("controller-manager.kubeconfig"),
 		"--authentication-kubeconfig=" + p("controller-manager.kubeconfig"),

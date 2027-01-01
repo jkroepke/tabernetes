@@ -399,7 +399,12 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 			// two pods that want the volumes of each other must not try in step
 			sleepContext(ctx, wait.Jitter(20*time.Millisecond, 2))
 		} else {
-			sleepContext(ctx, configRetry)
+			watchConfigs() // the missing one may come before the next try
+			select {
+			case <-tp.configs:
+			case <-ctx.Done():
+			case <-time.After(configRetry):
+			}
 		}
 	}
 }
