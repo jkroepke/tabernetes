@@ -96,6 +96,9 @@ that decided something.
   - Looked at and dropped (2026-12-31): the index before the list of `/first` (one round trip, at the same time), a cache of
     the number of parts in the service (0.25 ms per request for a layer of 300 parts, 3 ms for one of
     4000), an answer to each new reader alone (a copy of an index costs 1.2 ms per MiB).
+  - The first visitor of an image makes the server load each layer twice, for the index and for the page. One download for both
+    was looked at and dropped (2026-12-31): it happens once per layer and week, and the page of the blog
+    takes its layers from the Cloudflare Worker, so its index has nothing to share.
   - Test: `e2e/parts.cjs`, with the backend.
 - **All registries share the files**, named by the digest of the layer. So the server checks the digest while it
   makes an index: no registry can bring one for a layer of another.

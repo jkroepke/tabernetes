@@ -41,14 +41,21 @@ async function withLate<T>(host: NodeHost, m: StartMessage, image: PulledImage, 
   }
 }
 
-// lateFile returns a file of the late layers, once its layer is there.
-const lateFile = (host: NodeHost, m: StartMessage, image: PulledImage, path: string) => withLate<Blob | null>(host, m, image, async (late) => {
-  for (const layer of late) {
+// lateFile returns a file of the late layers, once its layer is there: it does not wait for the others, which
+// may still download. No two of them have the same file (node/Dockerfile).
+export const lateFile = (host: NodeHost, m: StartMessage, image: PulledImage, path: string) => withLate<Blob | null>(host, m, image, async (late) => {
+  const none = new Error("not in this layer");
+  const found = late.map(async (layer) => {
     const { data } = await host.images.store.files((await layer).id);
     const file = await layerFile((data as FileSystemFileHandle).getFile ? await (data as FileSystemFileHandle).getFile() : data as Blob, path);
-    if (file) return file;
-  }
-  return null;
+    if (!file) throw none;
+    return file;
+  });
+  return Promise.any(found).catch((e: AggregateError) => {
+    const failed = e.errors.find((why) => why !== none);
+    if (failed) throw failed;
+    return null;
+  });
 });
 
 const VXLAN = 8472; // the port of flannel

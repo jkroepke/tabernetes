@@ -53,7 +53,9 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
-  warm up (the code is shared by the tab). When: at the prompt. Started at
+  warm up (the code is shared by the tab). A VM made ahead can grow to 1 GiB and the 24 MiB of `vmOverhead`
+  (`resize.go`), so a pod with a limit of 1 GiB takes it too (2026-12-31): nginx answers after 211 -> 186 ms, 390 ->
+  350 ms of CPU (28 pods each, headless Chromium, cloud). When: at the prompt. Started at
   page load, with the control plane boot, it made the prompt of a reload
   later.
 - **One worker compiles the hot code of all pods of a tab** (`compileWorker`

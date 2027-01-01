@@ -99,6 +99,8 @@ for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(na
 // worker and a wasm memory of its own, which the browser backs with RAM only
 // where the pod wrote, and the kernel takes it only when the pod needs it.
 const DEFAULT_MEMORY = 2 ** 30;
+// A VM ahead of its pod can grow to this: the VM of a pod with a limit of 1 GiB has vmOverhead (resize.go) on top.
+const SPARE_MEMORY = DEFAULT_MEMORY + 24 * 2 ** 20;
 
 // The release for lscpu. "dev" is none: programs read a number there.
 const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES_VERSION) ? TABERNETES_VERSION.slice(1) : undefined;
@@ -254,7 +256,7 @@ async function bootVM(m: BootMessage, memory: number): Promise<Machine> {
 let warm: Promise<Machine> | null = null; // promise of the VM
 let exercising: ReturnType<typeof exercise> | null = null;
 function warmUp(m: BootMessage) {
-  warm = bootVM(m, DEFAULT_MEMORY);
+  warm = bootVM({ ...m, reserve: SPARE_MEMORY }, DEFAULT_MEMORY);
   warm.then(async () => {
     if (!m.exercise) return;
     const modules = await modulesOf(m);
@@ -478,7 +480,7 @@ async function start(m: StartMessage) {
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise<StartMessage["config"]>((r) => (gotConfig = r));
   // The VM of a spare worker, or one that boots while the image is pulled.
   let booted: Promise<Machine>;
-  if (warm && memory <= DEFAULT_MEMORY && !(m.cpus > 1)) {
+  if (warm && memory <= SPARE_MEMORY && !(m.cpus > 1)) {
     booted = warm.then(async (v) => { await v.setMemory(memory); return v; }).catch(() => bootVM(m, memory));
   } else {
     warm?.then((v) => v.close(), () => {});

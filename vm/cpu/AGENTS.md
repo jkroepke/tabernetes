@@ -330,6 +330,8 @@ Tried or counted, and dropped:
 | Own targets for calls and jumps of a joined page, or 64 instead of 16 | WordPress 6 % less compile time, or about 0.6 % faster; the others less (counted) | Six ideas for joins |
 | Pods share a joined module | no two joins had the same pages (counted) | Six ideas for joins |
 | The price of a join by its bytes | a better estimate, but it moves a join only, some 15 ms once (calculated) | Six ideas for joins |
+| No first pass of `make` for simple instructions such as MOV and ADD | all of the first pass is 4 % of the compile time, these are 2 %: under 0.1 % of the CPU time of a WordPress start (counted) | none |
+| What is left of a join ends with its pod | at most 0.15 s of the other thread, once, and only for a pod that ends during its join (calculated) | none |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
 | A page compiled again when one missing entry gets hot | PostgreSQL -2 %, Python +1-2 % and more CPU | fourth run |
