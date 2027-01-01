@@ -32,6 +32,7 @@ import (
 	cmapp "k8s.io/kubernetes/cmd/kube-controller-manager/app"
 	schedapp "k8s.io/kubernetes/cmd/kube-scheduler/app"
 	"k8s.io/kubernetes/cmd/tabernetes/etcdshim"
+	"k8s.io/kubernetes/pkg/controller/job"
 	controlplane "k8s.io/kubernetes/pkg/controlplane/apiserver"
 )
 
@@ -284,6 +285,12 @@ func apiserverArgs() []string {
 		"--profiling=false",
 		"--v=1",
 	}
+}
+
+func init() {
+	// The Job controller collects what happens to the pods of a Job for a second before it
+	// looks, so a Job was Complete up to a second after its last pod.
+	job.SyncJobBatchPeriod = 100 * time.Millisecond
 }
 
 // startControllers starts kube-controller-manager and kube-scheduler after
