@@ -807,6 +807,12 @@ The tables are in [BENCH.md](BENCH.md#several-cpus). What they decided:
   signals at once got 7,000 per second (2026-12-28; one thread 1 million). Since then an unlock wakes who sleeps
   (`asm/spinlock.h`), and a nap comes after 2000 looks instead of 1000: ~900,000, and four machines at once are as fast as
   before. Longer looks alone (20,000) were as good for the lock, but took 25 % more time with four machines at once.
+- **A new process stays on the CPU of its parent while that may wait for it** (kernel wasm.22, 2027-01-01,
+  `wasm_new_task_left` in `kernel/sched/sched.h` of the fork). It never ran, so its wait counted from 0, and an idle CPU
+  that looked for work took it at once. Now one may take it when its parent does not run anymore, or after about 0.1 ms.
+  fork and exec, M4, Chrome, 10 rounds, medians: 82.7 -> 71.5 us with 2 CPUs, 84.5 -> 71.3 with 4; two children side by
+  side 8.07 -> 7.98 ms, shells the same. A fixed wait of 0.5 ms was as fast, but the second of two children started
+  that much later.
 - 30 pods of a node on 4 CPUs made 1808 JIT modules when each CPU compiled its own, and 404 since they share
   them (48 -> 37 s of CPU; one CPU: 30 s).
 - A request to flush the translations of another CPU takes ~40 us, to wake its worker ~25 us.
