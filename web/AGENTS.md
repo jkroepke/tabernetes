@@ -169,8 +169,12 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   But it lets the cursor blink with a CSS animation, and for one that runs, Chrome
   draws every frame of the screen, although this one changes twice per second. So it
   stands still, and a timer moves it on (`blink` in `screen.ts`, 2027-01-01): an idle page
-  whose terminal has the focus updates its styles 6 instead of 60 times per second,
-  and the browser takes 23 instead of 50 ms of CPU per second (Chromium in a window, no GPU).
+  whose terminal has the focus takes 42 instead of 79 ms of CPU per second (M4, Chrome in a visible
+  window, median). Without the focus it is 17, because each change of the cursor draws the window.
+  So it stops to blink when nothing has happened for 10 s, as in the programs of GTK, and then the page
+  draws nothing: 33.5 -> 14.3 ms with the focus, 10 without it (M4, headless). The text field that
+  xterm.js hides behind the terminal has a cursor of its own. Its blinking drew nothing, but made two
+  more frames per second (`caret-animation`).
 - **Phones** (`web/src/touch.ts`, 2026-12-26): a keyboard of Android composes
   whole words, and xterm.js sends a word when it is finished. So the keys
   under the terminal are `keydown` events on the textarea of xterm.js, not

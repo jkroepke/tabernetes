@@ -25,16 +25,29 @@ async function main() {
     assert.doesNotMatch(s, /\[ \.{4} \]/);
   });
   // A CSS animation that runs draws every frame of the screen, also for a cursor that changes twice per second.
-  if (!process.env.FIREFOX && !process.env.WEBDRIVER) await check("a blinking cursor does not draw the page all the time", async () => {
-    const cdp = await t.context.newCDPSession(page), colors = new Set();
+  if (!process.env.FIREFOX && !process.env.WEBDRIVER) await check("a cursor that blinks draws the page twice per second, and not at all after a rest", async () => {
+    const cdp = await t.context.newCDPSession(page);
     await cdp.send("Performance.enable");
     const styles = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "RecalcStyleCount").value;
+    const drawn = async () => { const before = await styles(); await wait(2000); return await styles() - before; };
+    const colors = async () => {
+      const seen = new Set();
+      for (let i = 0; i < 12; i++, await wait(100)) seen.add(await page.evaluate(() => getComputedStyle(document.querySelector(".xterm-cursor")).backgroundColor));
+      return seen.size;
+    };
     await page.evaluate(() => globalThis.tabernetesTerminal.term.focus());
-    const before = await styles();
-    for (let i = 0; i < 20; i++, await wait(100)) colors.add(await page.evaluate(() => getComputedStyle(document.querySelector(".xterm-cursor")).backgroundColor));
-    const drawn = await styles() - before;
-    assert.ok(drawn < 60, `${drawn} times in 2 seconds`);
-    assert.equal(colors.size, 2, [...colors].join());
+    const blinks = [await colors(), await drawn()];
+    // 10 s later
+    await page.evaluate(() => { const now = performance.now(); performance.now = () => now + 11000; });
+    await wait(700);
+    const rests = [await colors(), await drawn()];
+    await page.evaluate(() => { delete performance.now; });
+    await page.keyboard.type("x");
+    await page.keyboard.press("Backspace");
+    const again = await colors();
+    assert.ok(blinks[0] === 2 && blinks[1] < 20, blinks.join());
+    assert.deepEqual(rests, [1, 0]);
+    assert.equal(again, 2);
   });
   await check("onProgress of the download", async () => {
     const [first, { loaded, total, cached }] = await page.evaluate(() => [globalThis.firstProgress, globalThis.lastProgress]);

@@ -57,24 +57,36 @@ export function openTerm(el: HTMLElement | null | undefined, signal: AbortSignal
 
 // The DOM renderer of xterm.js lets the cursor blink with a CSS animation. For one that runs, the browser
 // draws 60 or 120 frames per second, although this one changes twice in a second: that is more than the
-// rest of an idle page takes (web/AGENTS.md, "Terminal output"). So it stands still, and a timer moves it on.
+// rest of an idle page takes (web/AGENTS.md, "Terminal output"). So it stands still, and a timer moves it on,
+// until nothing has happened for 10 s, as in the programs of GTK: then the page draws nothing. The text
+// field that xterm.js hides behind the terminal has a cursor of its own, which must not blink either.
 function blink(term: Terminal, signal: AbortSignal) {
   const element = term.element!, style = document.createElement("style");
   style.textContent = `.xterm[data-blink] .xterm-cursor-blink { animation-play-state: paused !important; }
-.xterm[data-blink="off"] .xterm-cursor-blink { animation-delay: -0.5s !important; }`;
+.xterm[data-blink="off"] .xterm-cursor-blink { animation-delay: -0.5s !important; }
+.xterm .xterm-helper-textarea { caret-animation: manual; }`;
   element.append(style);
   const show = (on: boolean) => {
     if (element.dataset.blink !== (on ? "on" : "off")) element.dataset.blink = on ? "on" : "off";
   };
-  show(true);
-  // while somebody types, the cursor stays
-  let moved = 0;
-  term.onCursorMove(() => {
+  let moved = 0, timer: ReturnType<typeof setInterval> | undefined;
+  const stop = () => {
+    clearInterval(timer);
+    timer = undefined;
+    show(true);
+  };
+  const start = () => {
     moved = performance.now();
     show(true);
-  });
-  const timer = setInterval(() => {
-    if (!document.hidden) show(element.dataset.blink === "off" || !element.classList.contains("focus") || performance.now() - moved < 400);
-  }, 500);
-  signal.addEventListener("abort", () => clearInterval(timer));
+    timer ??= setInterval(() => {
+      const still = performance.now() - moved;
+      if (still > 10_000 || document.hidden || !element.classList.contains("focus")) stop();
+      // while somebody types, the cursor stays
+      else show(element.dataset.blink === "off" || still < 400);
+    }, 500);
+  };
+  start();
+  term.onCursorMove(start);
+  element.addEventListener("focusin", start, { signal });
+  signal.addEventListener("abort", stop);
 }
