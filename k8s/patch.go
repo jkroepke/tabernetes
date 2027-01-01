@@ -161,6 +161,30 @@ func main() {
 		"wait.PollUntilContextTimeout(ctx, time.Second, b.bindTimeout, false,", "wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, b.bindTimeout, false,",
 	)
 
+	// kubectl wait and kubectl delete wait for an informer of each object, and looked every
+	// 100 ms whether it has its object, which takes some milliseconds.
+	edit("staging/src/k8s.io/client-go/tools/watch/until.go",
+		"!cache.WaitForCacheSync(ctx.Done(), informer.HasSynced)", "!cache.WaitFor(ctx, \"\", informer.HasSyncedChecker())",
+	)
+
+	// kubectl logs -f of a container that still starts asks again. It says once per second why it
+	// waits, as ever, but asks 10 times.
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/logs/logs.go",
+		"\treturn wait.PollUntilContextTimeout(ctx, 1*time.Second, o.GetPodTimeout,", "\tvar said time.Time\n\treturn wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, o.GetPodTimeout,",
+		"\t\t_, _ = o.ErrOut.Write([]byte(err.Error() + \"\\n\"))\n\n\t\tif _, ok := err.(apierrors.APIStatus); ok {\n",
+		"\t\t_, ok := err.(apierrors.APIStatus)\n\t\tif !ok || time.Since(said) > 950*time.Millisecond {\n\t\t\tsaid = time.Now()\n\t\t\t_, _ = o.ErrOut.Write([]byte(err.Error() + \"\\n\"))\n\t\t}\n\n\t\tif ok {\n",
+	)
+
+	// The namespace controller waits for the other API servers and etcd members of a cluster
+	// before it empties a namespace. Here is one of each: what is left are requests that are under
+	// way. While pods end, it looks again after 250 ms, 500 ms, 1 s and so on. Upstream that is
+	// half of their grace period, which the first wait of 5 s mostly hides.
+	edit("pkg/controller/namespace/namespace_controller.go",
+		"namespaceDeletionGracePeriod = 5 * time.Second", "namespaceDeletionGracePeriod = 500 * time.Millisecond",
+		"[string](5*time.Millisecond, 60*time.Second)", "[string](250*time.Millisecond, 60*time.Second)",
+		"\t\t\tnm.queue.AddAfter(key, time.Duration(t)*time.Second)\n", "\t\t\tnm.queue.AddAfter(key, time.Duration(t)*time.Second)\n\t\t\tnm.queue.AddRateLimited(key) // the earlier one counts\n",
+	)
+
 	// mount-utils: move the unix syscalls into mount_helper_sys_{unix,js}.go.
 	edit("staging/src/k8s.io/mount-utils/mount_helper_unix.go",
 		"\t\terr = syscall.Access(path, syscall.F_OK)\n\t\tif err == nil {",

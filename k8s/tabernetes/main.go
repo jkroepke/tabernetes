@@ -31,6 +31,7 @@ import (
 	cmapp "k8s.io/kubernetes/cmd/kube-controller-manager/app"
 	schedapp "k8s.io/kubernetes/cmd/kube-scheduler/app"
 	"k8s.io/kubernetes/cmd/tabernetes/etcdshim"
+	"k8s.io/kubernetes/pkg/controller/job"
 	controlplane "k8s.io/kubernetes/pkg/controlplane/apiserver"
 )
 
@@ -292,6 +293,9 @@ func startControllers(after time.Duration) {
 }
 
 func runControllers() {
+	// The Job controller collects what happens to the pods of a Job for a second, twice
+	// at its end: first the Job counts the pod, then it is Complete.
+	job.SyncJobBatchPeriod = 100 * time.Millisecond
 	// The scheduler first: it is ready ~0.3 s after its start when it has the
 	// thread to itself, but took ~2.5 s while the controller-manager started
 	// beside it, and a pod created at the prompt waited for it. The

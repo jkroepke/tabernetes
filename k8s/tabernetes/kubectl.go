@@ -142,6 +142,9 @@ func runKubectl(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	flags := genericclioptions.NewConfigFlags(true).WithDiscoveryBurst(300).WithDiscoveryQPS(50.0).WithWarningPrinter(streams).
 		WithWrapConfigFn(func(c *rest.Config) *rest.Config {
 			c.WarningHandler = warnings
+			// With the defaults (5 per second after the first 10), kubectl delete waits for
+			// itself when a manifest has more than 10 objects. As for discovery.
+			c.QPS, c.Burst = 50, 300
 			if onLocalhost(c.Host) {
 				c.Dial = dialLocalhost
 			}
