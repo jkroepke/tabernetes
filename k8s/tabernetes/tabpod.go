@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/client-go/util/retry"
 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 	podstatus "k8s.io/kubernetes/pkg/kubelet/status"
@@ -150,6 +151,7 @@ type tabPod struct {
 	endedGen   int         // the last run that ended (endVolumes); volumeUsersMu protects it
 	specGen    int64       // the generation of the pod that the containers follow
 	push       sync.Mutex  // one status update at a time
+	newest     *corev1.Pod // the newest one that the API server told, under mu; nobody may change it
 	down       *shutdown   // the containers end for good (lifecycle.go)
 	restarting bool        // all containers restart (restart.go)
 	vmMemory   int64       // of the VM, in bytes
@@ -188,6 +190,7 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		started:   metav1.Now(),
 		specGen:   pod.Generation,
 		notify:    make(chan struct{}, 1),
+		newest:    pod,
 		refresh:   make(chan struct{}, 1),
 		configs:   make(chan struct{}, 1),
 		changed:   make(chan struct{}, 1),
@@ -743,11 +746,42 @@ func containerID(uid types.UID, name string, run int) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendln(nil, uid, name, run)))
 }
 
-// update writes the status of the pod.
+// saw keeps pod for the next update, if it is newer than the one that is there.
+func (tp *tabPod) saw(pod *corev1.Pod) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	if tp.newest != nil {
+		if c, err := resourceversion.CompareResourceVersion(pod.ResourceVersion, tp.newest.ResourceVersion); err != nil || c <= 0 {
+			return
+		}
+	}
+	tp.newest = pod
+}
+
+// update writes the status of the pod. It starts from the newest pod that the node has
+// seen: when somebody else wrote it meanwhile, the API server answers with a conflict,
+// and the pod is read.
 func (tp *tabPod) update() {
 	tp.push.Lock()
 	defer tp.push.Unlock()
 	pods := tp.n.cs.CoreV1().Pods(tp.namespace)
+	write := func(pod *corev1.Pod) error {
+		tp.apply(pod)
+		pod, err := pods.UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
+		if err == nil {
+			tp.saw(pod)
+		}
+		return err
+	}
+	tp.mu.Lock()
+	newest := tp.newest
+	tp.mu.Unlock()
+	// without a resource version there would be no conflict
+	if newest != nil && newest.ResourceVersion != "" {
+		if err := write(newest.DeepCopy()); err == nil || apierrors.IsNotFound(err) {
+			return
+		}
+	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		pod, err := pods.Get(context.Background(), tp.name, metav1.GetOptions{})
 		if err != nil {
@@ -756,9 +790,7 @@ func (tp *tabPod) update() {
 		if pod.UID != tp.uid {
 			return nil
 		}
-		tp.apply(pod)
-		_, err = pods.UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
-		return err
+		return write(pod)
 	})
 	if err != nil && !apierrors.IsNotFound(err) {
 		fmt.Fprintln(os.Stderr, "tab node: pod status:", err)

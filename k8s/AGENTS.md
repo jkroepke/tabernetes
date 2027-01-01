@@ -774,6 +774,25 @@ request. Paths start at the root of the repository, or are names of files in `k8
     in the cloud, 2.5 s between the pods, 4 rounds). With cheaper kubectls the collection hit only 1 of 12 short
     starts anyway, and there were 17 instead of 12 collections.
 
+- **Waits and requests that the tab node and the proxy did not need** (2027-01-01, headless Chromium on a cloud
+  machine, numbers in [BENCH.md](BENCH.md)):
+  - A connection of `proxy` or `cluster.fetch` to a name read all Ingresses, HTTPRoutes and Gateways. The three
+    requests take 1.4 ms, but the client may send 50 per second: after the first ~100 connections each one waited 60 ms.
+    Now they are kept until one of them is written (`routeCache` in `proxy.go`). The etcd shim tells that
+    (`Written`; the CRDs count too), so a new Ingress counts at once, without a watch and without a time to live.
+    Not done: connections that stay open (`DisableKeepAlives`). A whole request takes 1.6 ms, so they can save less than that,
+    and they would have to end with their pod or port-forward.
+  - The tab node looked every 100 ms whether it has a pod CIDR, and always waited once: it asked about the node as it was
+    before the status went out. A watch from that version on tells it (`waitPodCIDR`). The informer of the node IPAM
+    controller is in sync before the controller asks (0.2 ms), so there is nothing to patch.
+  - `cache.WaitForCacheSync` looks every 100 ms, `WaitForCacheSyncWithContext` of an informer factory does not wait
+    longer than needed. The informers of the pod network take ~10 ms. Mostly they start 2 s after the first pod, before anybody
+    asks, so the first DNS query gains only when it comes sooner.
+  - A status of a pod was a read and a write. Now it starts from the newest pod that the node has seen, from its
+    informer or from the last answer (`newest` in `tabpod.go`), and reads the pod only after a conflict. So the resource version
+    must go along: a write without one would undo what others wrote. After the last init container the same
+    status went out twice, and the containers waited for it.
+
 - **No method is called by its name** (2026-12-25): while one reachable
   function does that, the linker keeps every exported method of every type.
   The only one was in text/template (`{{.Method}}`), which none of our

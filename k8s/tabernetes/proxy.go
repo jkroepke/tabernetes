@@ -69,11 +69,11 @@ func hostAddress(ctx context.Context, host, port string) (string, string, error)
 	if err != nil {
 		return "", "", err
 	}
-	l, err := cs.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
+	r, err := routes.get(ctx, cs)
 	if err != nil {
 		return "", "", err
 	}
-	if ing := ingressFor(l.Items, host); ing != nil {
+	if ing := ingressFor(r.ingresses, host); ing != nil {
 		for _, in := range ing.Status.LoadBalancer.Ingress {
 			if in.IP != "" {
 				return in.IP, port, nil
@@ -81,7 +81,7 @@ func hostAddress(ctx context.Context, host, port string) (string, string, error)
 		}
 		return "", "", fmt.Errorf("the Ingress %s/%s has no address yet (its controller gives it one)", ing.Namespace, ing.Name)
 	}
-	if ip, err := gatewayAddress(ctx, cs, host); ip != "" || err != nil {
+	if ip, err := r.gatewayAddress(host); ip != "" || err != nil {
 		return ip, port, err
 	}
 	c, err := clusterNet(ctx)
@@ -145,9 +145,57 @@ type gateway struct {
 	} `json:"status"`
 }
 
-// gatewayAddress returns the address of the Gateway with an HTTPRoute for host,
-// or "" without one.
-func gatewayAddress(ctx context.Context, cs *kubernetes.Clientset, host string) (string, error) {
+// clusterRoutes is what the cluster has for the names of hosts.
+type clusterRoutes struct {
+	ingresses []networkingv1.Ingress
+	http      []httpRoute
+	gateways  []gateway
+}
+
+// routeCache keeps the clusterRoutes until somebody writes one of them. Each connection
+// of the proxy asks for them, and a page has dozens: three requests each time ran into
+// the limit of the client (50 per second).
+type routeCache struct {
+	one chan struct{} // holds a token while one connection reads them for all
+	got *clusterRoutes
+	rev int64
+}
+
+var routes = newRouteCache()
+
+// routesWritten tells the revision of the last write of an Ingress, a CRD or an object of
+// the Gateway API (etcdshim). Without it, in tests, nothing is kept.
+var routesWritten func() int64
+
+func newRouteCache() *routeCache { return &routeCache{one: make(chan struct{}, 1)} }
+
+func (c *routeCache) get(ctx context.Context, cs kubernetes.Interface) (*clusterRoutes, error) {
+	select {
+	case c.one <- struct{}{}:
+		defer func() { <-c.one }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	rev := int64(-1)
+	if routesWritten != nil {
+		rev = routesWritten() // before the read: a write meanwhile makes the next one read again
+	}
+	if c.got != nil && rev >= 0 && c.rev == rev {
+		return c.got, nil
+	}
+	got, err := readRoutes(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	c.got, c.rev = got, rev
+	return got, nil
+}
+
+func readRoutes(ctx context.Context, cs kubernetes.Interface) (*clusterRoutes, error) {
+	l, err := cs.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
 	var routes struct {
 		Items []httpRoute `json:"items"`
 	}
@@ -163,10 +211,16 @@ func gatewayAddress(ctx context.Context, cs *kubernetes.Clientset, host string) 
 			err = json.Unmarshal(b, into)
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	gw := gatewayFor(routes.Items, gateways.Items, host)
+	return &clusterRoutes{ingresses: l.Items, http: routes.Items, gateways: gateways.Items}, nil
+}
+
+// gatewayAddress returns the address of the Gateway with an HTTPRoute for host,
+// or "" without one.
+func (r *clusterRoutes) gatewayAddress(host string) (string, error) {
+	gw := gatewayFor(r.http, r.gateways, host)
 	if gw == nil {
 		return "", nil
 	}

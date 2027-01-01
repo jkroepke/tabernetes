@@ -132,6 +132,17 @@ before the command. "Itself": the control plane warmed up in each visit once it 
 
 "Itself" is from another run (there: neither 49, 82, 156). Without a key or the pointer, a visit costs what it did before.
 
+### Fewer waits for the tab node (2027-01-01)
+
+Headless Chromium on a cloud machine, main (eebef68) -> branch, builds taking turns, medians.
+
+| | Before | After |
+| --- | --- | --- |
+| A waiting pod runs in a new second tab, from the load of the page (10 tabs), ms | 329 | 243 |
+| `kubectl apply` of a pod with two init containers until Running (16 pods), ms | 238 | 218 |
+| Requests for that pod, reads / status writes | 9 / 7 | 2 / 6 |
+| First DNS query of a pod 1.5 s after a boot from the saved cluster, ms | 170 | 70 |
+
 ## CPU time
 
 | What | Date | Before -> after |
@@ -160,6 +171,17 @@ before the command. "Itself": the control plane warmed up in each visit once it 
 
 nginx:alpine in a tab. How fast the kernels are among themselves is in
 [vm/BENCH.md](../vm/BENCH.md#network).
+
+### Requests of the proxy to the name of a Service (2027-01-01)
+
+`cluster.fetch("http://web/")`, nginx in a tab pod, headless Chromium on a cloud machine, 4 rounds of 40 requests.
+
+| | Before | After | By IP |
+| --- | --- | --- | --- |
+| One after the other, the first 40, ms each | 4.2 | 1.9 | 1.8-2.2 |
+| One after the other, later, ms each | 53 | 1.4-1.8 | 1.6-1.9 |
+| 40 at once, the first time, ms | 99 | 31 | 40-45 |
+| 40 at once, later, ms | 2400 | 23-140 | 22-35 |
 
 ### Large transfers (2026-12-25)
 

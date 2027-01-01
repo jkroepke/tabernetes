@@ -101,8 +101,8 @@ func runProvisioner(ctx context.Context) error {
 		return err
 	}
 	f.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), sc.HasSynced, ci.HasSynced, pi.HasSynced) {
-		return ctx.Err()
+	if err := f.WaitForCacheSyncWithContext(ctx).Err; err != nil { // without a poll
+		return err
 	}
 	go func() {
 		<-ctx.Done()

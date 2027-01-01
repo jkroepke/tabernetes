@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"syscall/js"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	apiwatch "k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
@@ -247,4 +249,117 @@ func TestRenewLease(t *testing.T) {
 	renew("update", "get", "get", "create")
 	last = nil // a new start of the page
 	renew("get", "update")
+}
+
+// The pod CIDR comes with a change of the node, which may be there before the watch.
+func TestWaitPodCIDR(t *testing.T) {
+	cs, w := fake.NewClientset(), apiwatch.NewFake()
+	cs.PrependWatchReactor("nodes", func(a k8stesting.Action) (bool, apiwatch.Interface, error) {
+		r := a.(k8stesting.WatchAction).GetWatchRestrictions()
+		if r.ResourceVersion != "5" || r.Fields.String() != "metadata.name=tab-1" {
+			t.Errorf("watch of %+v", r)
+		}
+		return true, w, nil
+	})
+	n := &tabNode{name: "tab-1", cs: cs}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tab-1", ResourceVersion: "6"}}
+	with := node.DeepCopy()
+	with.ResourceVersion, with.Spec.PodCIDR = "7", "10.244.3.0/24"
+	go func() { w.Modify(node); w.Modify(with) }()
+	if cidr, err := n.waitPodCIDR(t.Context(), "5"); err != nil || cidr != "10.244.3.0/24" {
+		t.Errorf("CIDR %q, %v", cidr, err)
+	}
+	w = apiwatch.NewFake()
+	go w.Delete(with)
+	if cidr, err := n.waitPodCIDR(t.Context(), "5"); err == nil {
+		t.Errorf("a deleted node has the CIDR %q", cidr)
+	}
+}
+
+// A status is one request, and what somebody else wrote to the pod meanwhile stays.
+func TestUpdateStatus(t *testing.T) {
+	ctx := t.Context()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1", ResourceVersion: "1"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "a"}}}}
+	n, _ := fakeNode(t, pod.DeepCopy())
+	cs := n.cs.(*fake.Clientset)
+	// resource versions as in kube-apiserver
+	gvr, rev := corev1.SchemeGroupVersion.WithResource("pods"), 1
+	store := func(p *corev1.Pod) *corev1.Pod {
+		rev++
+		p = p.DeepCopy()
+		p.ResourceVersion = strconv.Itoa(rev)
+		if err := cs.Tracker().Update(gvr, p, p.Namespace); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stored := func() *corev1.Pod {
+		o, err := cs.Tracker().Get(gvr, "default", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.(*corev1.Pod).DeepCopy()
+	}
+	cs.PrependReactor("update", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p, old := a.(k8stesting.UpdateAction).GetObject().(*corev1.Pod), stored()
+		if p.ResourceVersion != old.ResourceVersion || p.UID != old.UID {
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, p.Name, nil)
+		}
+		return true, store(p), nil
+	})
+	tp := n.newPod(pod)
+	n.pods["1"] = tp
+	update := func(verbs ...string) {
+		t.Helper()
+		cs.ClearActions()
+		tp.update()
+		var got []string
+		for _, a := range cs.Actions() {
+			got = append(got, a.GetVerb())
+		}
+		if !slices.Equal(got, verbs) {
+			t.Errorf("requests %v, want %v", got, verbs)
+		}
+		if p, _ := n.cs.CoreV1().Pods("default").Get(ctx, "web", metav1.GetOptions{}); p.UID == tp.uid && p.Status.Phase != tp.phase {
+			t.Errorf("phase %s, want %s", p.Status.Phase, tp.phase)
+		}
+	}
+	update("update")
+	tp.phase = corev1.PodRunning
+	tp.ctrs[0].status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	update("update")
+
+	gate := func(s corev1.ConditionStatus) *corev1.Pod {
+		p := stored()
+		p.Status.Conditions = append(slices.DeleteFunc(p.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == "gate" }), corev1.PodCondition{Type: "gate", Status: s})
+		return store(p)
+	}
+	has := func(want corev1.ConditionStatus) {
+		t.Helper()
+		p := stored()
+		if _, c := podutil.GetPodCondition(&p.Status, "gate"); c == nil || c.Status != want {
+			t.Errorf("the condition of somebody else is %v, want %s", c, want)
+		}
+	}
+	gate(corev1.ConditionTrue) // the node does not know of it yet
+	update("update", "get", "update")
+	has(corev1.ConditionTrue)
+	seen := gate(corev1.ConditionFalse)
+	n.sync(seen) // the informer told it
+	update("update")
+	has(corev1.ConditionFalse)
+	n.sync(seen) // an old one does not count
+	update("update")
+	if len(pod.Status.Conditions) != 0 || len(seen.Status.Conditions) == 0 || seen.ResourceVersion == stored().ResourceVersion {
+		t.Error("an object of the informer changed")
+	}
+
+	other := stored()
+	other.UID = "2" // a new pod with the same name
+	other.Status = corev1.PodStatus{}
+	store(other)
+	update("update", "get")
+	if p := stored(); p.Status.Phase != "" {
+		t.Errorf("the status of another pod was written: %s", p.Status.Phase)
+	}
 }

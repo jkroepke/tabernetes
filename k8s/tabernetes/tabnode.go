@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	apiwatch "k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/record"
+	watchtools "k8s.io/client-go/tools/watch"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/component-base/version"
 	"k8s.io/kubernetes/pkg/features"
@@ -367,17 +369,34 @@ func (n *tabNode) register(ctx context.Context) error {
 	}
 	// The node IPAM controller gives the node its pod CIDR right after the
 	// registration.
-	for i := 0; got.Spec.PodCIDR == ""; i++ {
-		if i == 100 {
-			return errors.New("the node got no pod CIDR")
-		}
-		time.Sleep(100 * time.Millisecond)
-		if got, err = n.cs.CoreV1().Nodes().Get(ctx, n.name, metav1.GetOptions{}); err != nil {
-			return err
+	cidr := got.Spec.PodCIDR
+	if cidr == "" {
+		if cidr, err = n.waitPodCIDR(ctx, got.ResourceVersion); err != nil {
+			return fmt.Errorf("the node got no pod CIDR: %w", err)
 		}
 	}
-	_, n.podCIDR, err = net.ParseCIDR(got.Spec.PodCIDR)
+	_, n.podCIDR, err = net.ParseCIDR(cidr)
 	return err
+}
+
+// waitPodCIDR watches the node from the resource version rv on until it has a pod CIDR.
+// Often it has one by now, and the watch starts with that change.
+func (n *tabNode) waitPodCIDR(ctx context.Context, rv string) (cidr string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	nodes := &cache.ListWatch{WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (apiwatch.Interface, error) {
+		o.FieldSelector = "metadata.name=" + n.name
+		return n.cs.CoreV1().Nodes().Watch(ctx, o)
+	}}
+	_, err = watchtools.Until(ctx, rv, nodes, func(e apiwatch.Event) (bool, error) {
+		node, ok := e.Object.(*corev1.Node)
+		if !ok || e.Type == apiwatch.Deleted {
+			return false, fmt.Errorf("the watch of the node told %s", e.Type)
+		}
+		cidr = node.Spec.PodCIDR
+		return cidr != "", nil
+	})
+	return cidr, err
 }
 
 // untaintNotReady takes the taint node.kubernetes.io/not-ready off the
@@ -578,6 +597,7 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 		n.pods[pod.UID] = tp
 		go tp.run()
 	} else if tp != nil {
+		tp.saw(pod)
 		if len(pod.Spec.EphemeralContainers) > 0 {
 			// kubectl debug adds ephemeral containers to a running pod
 			go tp.debug(pod)

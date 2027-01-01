@@ -67,13 +67,37 @@ export async function imageFSCapacity() {
 export const useLock = (name: string, digest: string | undefined) => `${name}-image-${digest}`;
 export const unpackLock = (name: string, digest: string) => `${name}-layer-${digest}`;
 
+// layersFree resolves once no pod and no pull has a layer of the store, or after ms: the lock
+// of a worker that was ended goes some milliseconds later.
+export async function layersFree(store: string, ms: number) {
+  const ours = [useLock(store, ""), unpackLock(store, "")];
+  for (const end = performance.now() + ms; performance.now() < end; await new Promise((r) => setTimeout(r, 10))) {
+    const { held } = await navigator.locks?.query?.() ?? {};
+    if (held && !held.some((l) => ours.some((name) => l.name!.startsWith(name)))) return;
+  }
+}
+
+// A worker that was ended may have a file open a moment longer than it has its lock. removeFile
+// waits for that, and reports whether the file is gone.
+async function removeFile(dir: FileSystemDirectoryHandle, name: string) {
+  for (const end = performance.now() + 500; ; await new Promise((r) => setTimeout(r, 10))) {
+    try {
+      await dir.removeEntry(name);
+      return true;
+    } catch (e) {
+      if ((e as Error | null)?.name !== "NoModificationAllowedError") return true; // most layers have only some of the files
+      if (performance.now() > end) return false;
+    }
+  }
+}
+
 // removeLayer deletes the files of a layer, unless a pod in any tab runs with
 // it or a pull unpacks it. It reports whether the layer is gone. dir is
 // <store>/layers, file the name of the files without extension.
 export async function removeLayer(store: string, dir: FileSystemDirectoryHandle, file: string): Promise<boolean> {
   const rm = async () => {
     // the index first: the rest without it is no layer
-    for (const ext of ["tabfs", "json", "tar", "used", "forgotten", "parts", "have"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
+    for (const ext of ["tabfs", "json", "tar", "used", "forgotten", "parts", "have"]) if (!await removeFile(dir, `${file}.${ext}`)) return false;
     return true;
   };
   if (!navigator.locks) return rm();

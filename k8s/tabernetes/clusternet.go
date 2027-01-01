@@ -254,7 +254,8 @@ func clusterNet(ctx context.Context) (*clusterCache, error) {
 			f.Start(make(chan struct{}))
 			wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			if !cache.WaitForCacheSync(wait.Done(), si.HasSynced, ei.HasSynced, npi.HasSynced, pi.HasSynced, nsi.HasSynced) {
+			// not WaitForCacheSync, which looks every 100 ms: the first DNS query of a pod waits here
+			if f.WaitForCacheSyncWithContext(wait).Err != nil {
 				clusterCacheErr = errors.New("the Services, EndpointSlices, NetworkPolicies, Pods and Namespaces of the cluster did not sync")
 				return
 			}
