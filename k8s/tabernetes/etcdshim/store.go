@@ -59,6 +59,8 @@ type store struct {
 	// caches are the watchers that want progress notifications (the watch
 	// caches of kube-apiserver), by prefix without the slash at its end.
 	caches map[string][]*watcher
+	// firsts are the channels to close at the next write below a prefix (FirstPut).
+	firsts map[string]chan struct{}
 }
 
 func newStore() *store {
@@ -78,6 +80,7 @@ func emptyStore() *store {
 		earlier:   make(chan struct{}, 1),
 		nextLease: 0x1000,
 		caches:    map[string][]*watcher{},
+		firsts:    map[string]chan struct{}{},
 	}
 }
 
@@ -209,6 +212,12 @@ func (s *store) put(rev int64, key, value []byte, leaseID int64) (prev *mvccpb.K
 	s.changed(rev, k)
 	s.keys[k] = append(s.keys[k], record{rev: rev, kv: kv})
 	s.log = append(s.log, event{rev: rev, typ: mvccpb.PUT, kv: kv, prevKV: prev})
+	for prefix, first := range s.firsts {
+		if strings.HasPrefix(k, prefix) {
+			close(first)
+			delete(s.firsts, prefix)
+		}
+	}
 	return prev
 }
 

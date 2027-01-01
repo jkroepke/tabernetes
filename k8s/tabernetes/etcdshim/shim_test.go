@@ -348,6 +348,45 @@ func TestSaveLoopCombines(t *testing.T) {
 	}
 }
 
+// TestFirstPut: only a write below the prefix counts, not a restored key.
+func TestFirstPut(t *testing.T) {
+	old := newStore()
+	old.rev++
+	old.put(old.rev, []byte("/claims/old"), []byte("1"), 0)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(l, Options{Snapshot: old.snapshot()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := srv.FirstPut("/claims/")
+	done := func() bool {
+		select {
+		case <-first:
+			return true
+		default:
+			return false
+		}
+	}
+	c := srv.Client()
+	put := func(key string) {
+		if _, err := c.Put(context.Background(), key, "1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("/claim")
+	if done() {
+		t.Fatal("closed without a write below the prefix")
+	}
+	put("/claims/new")
+	if !done() {
+		t.Fatal("still open after a write below the prefix")
+	}
+	put("/claims/new") // does not close it again
+}
+
 // TestClient checks the in-process client: writes, reads, a watch, a lease
 // and that a write copies the value of the caller.
 func TestClient(t *testing.T) {

@@ -210,7 +210,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Ready of the first pod ~20 ms slower (10 rounds, noise-level but
   consistent). With the delays, 8 alternating rounds (headless Chromium,
   nginx:alpine 3 s after the prompt, against v1.25.1): median 772 -> 755
-  ms. So a claim in the first seconds of a visit waits for it, up to about 5 s.
+  ms. A claim before that starts the provisioner at once (`FirstPut` of the etcd shim: no watch,
+  and a claim of the last visit does not count). `kubectl apply` of a claim and its pod right at the
+  prompt until Ready (2026-12-31, headless Chromium, cloud, 5 rounds): first visit 8.8 -> 1.9 s,
+  return visit 8.7 -> 1.3 s.
 - **A pod with a volume starts as soon as it can** (2026-12-31, headless Chromium, cloud). A pod
   that replaces another one on the same volume (a StatefulSet, `kubectl replace --force`) starts while the
   worker of that one still writes back. It got a `Multi-Attach` event and tried again after 2 s: now
