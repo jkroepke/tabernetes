@@ -348,6 +348,45 @@ func TestSaveLoopCombines(t *testing.T) {
 	}
 }
 
+// TestWritten: writes and deletions below the prefixes count, others do not.
+func TestWritten(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(l, Options{Volatile: []string{"/b/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, c, ctx := srv.Written("/a/", "/b/"), srv.Client(), context.Background()
+	last := written()
+	if last != 0 {
+		t.Fatalf("written at %d before the first write", last)
+	}
+	for _, step := range []struct {
+		name  string
+		do    func() error
+		tells bool
+	}{
+		{"another key", func() error { _, err := c.Put(ctx, "/ab", "1"); return err }, false},
+		{"a new key", func() error { _, err := c.Put(ctx, "/a/x", "1"); return err }, true},
+		{"the same value again", func() error { _, err := c.Put(ctx, "/a/x", "1"); return err }, true},
+		{"a volatile key", func() error { _, err := c.Put(ctx, "/b/x", "1"); return err }, true},
+		{"a read", func() error { _, err := c.KV.Get(ctx, "/a/x"); return err }, false},
+		{"a deletion", func() error { _, err := c.Delete(ctx, "/a/x"); return err }, true},
+		{"a deletion of nothing", func() error { _, err := c.Delete(ctx, "/a/x"); return err }, false},
+	} {
+		if err := step.do(); err != nil {
+			t.Fatal(err)
+		}
+		if now := written(); (now > last) != step.tells || now < last {
+			t.Errorf("%s: %d after %d", step.name, now, last)
+		} else {
+			last = now
+		}
+	}
+}
+
 // TestClient checks the in-process client: writes, reads, a watch, a lease
 // and that a write copies the value of the caller.
 func TestClient(t *testing.T) {

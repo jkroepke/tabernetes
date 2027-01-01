@@ -110,7 +110,10 @@ export async function connectCluster(url: string, tries = 0) {
       case "status": case "failed": case "exited": case "mesh": case "shutdown":
         // poweroff or reboot: the pods end first, so that their layers
         // can be deleted (cluster.ts)
-        if (data.type === "shutdown" && !data.keep) session?.stop();
+        if (data.type === "shutdown" && !data.keep) {
+          session?.stop();
+          port.postMessage({ type: "podsEnded" });
+        }
         if (data.type === "failed" || data.type === "exited") {
           // The worker closes in a moment: nothing answers a call anymore,
           // and the pods of this tab have no kubelet left.

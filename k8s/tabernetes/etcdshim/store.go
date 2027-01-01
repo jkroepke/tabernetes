@@ -52,6 +52,7 @@ type store struct {
 	// that is not volatile (snapshot.go).
 	durable  int64
 	volatile []string
+	marks    []*mark // of Written
 	// dirty holds a token while there is a change that saveLoop has not seen.
 	dirty chan struct{}
 	// flush asks saveLoop to save now, nil without one. It closes what it gets once it has.
@@ -59,6 +60,12 @@ type store struct {
 	// caches are the watchers that want progress notifications (the watch
 	// caches of kube-apiserver), by prefix without the slash at its end.
 	caches map[string][]*watcher
+}
+
+// mark is the revision of the last write below one of the prefixes, see Written.
+type mark struct {
+	prefixes []string
+	rev      int64
 }
 
 func newStore() *store {
@@ -125,9 +132,14 @@ func (s *store) getAt(key string, rev int64) *mvccpb.KeyValue {
 
 func (s *store) current(key string) *mvccpb.KeyValue { return s.getAt(key, s.rev) }
 
-// changed notes a write to key at rev for the next save. It must be called
-// with mu held.
+// changed notes a write to key at rev for the next save, and for Written. It must be
+// called with mu held.
 func (s *store) changed(rev int64, key string) {
+	for _, m := range s.marks {
+		if slices.ContainsFunc(m.prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
+			m.rev = rev
+		}
+	}
 	for _, p := range s.volatile {
 		if strings.HasPrefix(key, p) {
 			return

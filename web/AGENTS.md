@@ -107,6 +107,11 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   (`wasm.ts`) takes its `_resume`, timers and memory away: what still calls
   into it does nothing. Whatever Go started in the page has to end there
   too (`end` in `bootHere`). Test: `e2e/reset.cjs`.
+  Before `forget`, both ways waited 0.5 s for the locks of the layers. They are free after 5 to 25 ms, so since
+  2027-01-01 each tab says when it ended its pods (`podsEnded`) and `layersFree` looks at the locks; 0.5 s is the limit, for a
+  tab that is frozen. `cluster.reset()` with three pods took 2.6 -> 2.2 s, without one 3.3 -> 2.1 s (headless Chromium, cloud, 2 to
+  3 each). A file may be open a moment longer than the lock of its worker, so `removeLayer` tries again. No files were left
+  by 7 resets, 0 to 700 ms into a pull.
 - **Image pulls** download and unpack up to 3 layers at once, like
   containerd's `max_concurrent_downloads`, each in a layer worker of the
   tab (`podWorker` in `vm.ts`, `layerWorker` in `podworker.ts`, the same

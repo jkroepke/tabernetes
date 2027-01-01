@@ -2,10 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 func TestProxyURL(t *testing.T) {
@@ -70,4 +77,69 @@ func TestGatewayFor(t *testing.T) {
 			t.Errorf("%s: %q, want %q", host, got, want)
 		}
 	}
+}
+
+// The routes are read once for many connections, and again after a write.
+func TestRouteCache(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:8097")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var mu sync.Mutex
+	asked, ip, broken := 0, "10.0.2.1", false
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked++
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case broken:
+			w.WriteHeader(http.StatusForbidden)
+		case strings.HasSuffix(r.URL.Path, "/ingresses"):
+			fmt.Fprintf(w, `{"kind":"IngressList","apiVersion":"networking.k8s.io/v1","items":[{"metadata":{"name":"web"},"spec":{"rules":[{"host":"web.example.com"}]},"status":{"loadBalancer":{"ingress":[{"ip":%q}]}}}]}`, ip)
+		default:
+			w.WriteHeader(http.StatusNotFound) // no CRDs
+		}
+	}))
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: "http://127.0.0.1:8097", Dial: (&net.Dialer{}).DialContext})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := int64(0)
+	routesWritten = func() int64 { mu.Lock(); defer mu.Unlock(); return rev }
+	defer func() { routesWritten = nil }()
+	set := func(f func()) { mu.Lock(); defer mu.Unlock(); asked = 0; f() }
+	c := newRouteCache()
+	get := func(want string, requests int) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				r, err := c.get(t.Context(), cs)
+				if err != nil {
+					if want != "" {
+						t.Error(err)
+					}
+				} else if got := ingressFor(r.ingresses, "web.example.com").Status.LoadBalancer.Ingress[0].IP; got != want {
+					t.Errorf("address %s, want %s", got, want)
+				}
+			})
+		}
+		wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if asked != requests {
+			t.Errorf("%d requests, want %d", asked, requests)
+		}
+	}
+	get("10.0.2.1", 3)
+	set(func() {})
+	get("10.0.2.1", 0)
+	set(func() { ip = "10.0.2.2"; rev = 7 })
+	get("10.0.2.2", 3)
+	set(func() { broken = true; rev = 8 })
+	get("", 20) // an error is not kept
+	set(func() { broken = false })
+	get("10.0.2.2", 3)
 }

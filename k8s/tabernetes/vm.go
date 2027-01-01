@@ -650,7 +650,7 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 	tp.restarting = false
 	tp.mu.Unlock()
 	// advance goes on after the init container next completed (or started,
-	// a sidecar): the next one, or the containers.
+	// a sidecar): the next one, or the containers. The status says so already.
 	advance := func(c *tabCtr) {
 		if next >= len(inits) || inits[next] != c {
 			return
@@ -660,7 +660,6 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 			tp.startCtr(v, inits[next])
 			return
 		}
-		tp.update()
 		tp.startFrom(v, nil)
 	}
 	// up goes on once c runs and its postStart hook is done.
